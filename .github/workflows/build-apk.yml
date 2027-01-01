@@ -6,10 +6,6 @@ on:
     paths:
       - 'ASJID-AI-Ultra-Source.zip'
       - '.github/workflows/build-apk.yml'
-      - 'app/**'
-      - 'tests/**'
-      - '*.gradle'
-      - 'gradle.properties'
 
 permissions:
   contents: read
@@ -22,8 +18,6 @@ jobs:
     steps:
       - name: Checkout project
         uses: actions/checkout@v6
-        with:
-          persist-credentials: false
 
       - name: Set up Java 17
         uses: actions/setup-java@v5
@@ -37,24 +31,17 @@ jobs:
           cmdline-tools-version: '12266719'
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
-      - name: Set up Gradle 8.9
-        uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: '8.9'
-          cache-provider: basic
-
-      - name: Prepare project source
+      - name: Extract project source
         id: project
         shell: bash
         run: |
           if [[ -f ASJID-AI-Ultra-Source.zip ]]; then
-            mkdir -p "$RUNNER_TEMP/asjid-source"
-            unzip -q ASJID-AI-Ultra-Source.zip -d "$RUNNER_TEMP/asjid-source"
-            project="$RUNNER_TEMP/asjid-source/ASJID-AI-Ultra"
+            unzip -q ASJID-AI-Ultra-Source.zip -d "$GITHUB_WORKSPACE"
+            project="$GITHUB_WORKSPACE/ASJID-AI-Ultra"
           elif [[ -f settings.gradle && -d app ]]; then
             project="$GITHUB_WORKSPACE"
           else
-            echo "Project source not found."
+            echo "Project source ZIP not found"
             exit 1
           fi
 
@@ -62,38 +49,64 @@ jobs:
           test -f "$project/app/build.gradle"
           echo "directory=$project" >> "$GITHUB_OUTPUT"
 
+      - name: Install Gradle 8.9
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+
+          curl -fL --retry 3 \
+            https://services.gradle.org/distributions/gradle-8.9-bin.zip \
+            -o gradle-8.9-bin.zip
+
+          curl -fL --retry 3 \
+            https://services.gradle.org/distributions/gradle-8.9-bin.zip.sha256 \
+            -o gradle-8.9-bin.zip.sha256
+
+          printf '%s  %s\n' "$(cat gradle-8.9-bin.zip.sha256)" "gradle-8.9-bin.zip" | sha256sum -c -
+
+          unzip -q gradle-8.9-bin.zip
+
+          echo "$RUNNER_TEMP/gradle-8.9/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Gradle
+        run: gradle --version
+
       - name: Run Java core tests
         working-directory: ${{ steps.project.outputs.directory }}
         run: bash tests/run-core-tests.sh
 
-      - name: Build ASJID AI Ultra APK
+      - name: Compile ASJID AI Ultra
         working-directory: ${{ steps.project.outputs.directory }}
-        run: gradle --no-daemon :app:assembleDebug
+        run: gradle --no-daemon --stacktrace :app:assembleDebug
 
-      - name: Verify and prepare APK
+      - name: Prepare final APK
         working-directory: ${{ steps.project.outputs.directory }}
         shell: bash
         run: |
           apk="app/build/outputs/apk/debug/app-debug.apk"
+
           test -s "$apk"
 
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+
           "$sdk/build-tools/35.0.0/apksigner" verify --verbose "$apk"
 
           mkdir -p "$GITHUB_WORKSPACE/asjid-download"
 
-          cp "$apk" "$GITHUB_WORKSPACE/asjid-download/ASJID-AI-Ultra-v1.0.0-rc1.apk"
+          cp "$apk" "$GITHUB_WORKSPACE/asjid-download/ASJID-AI-Ultra.apk"
 
           cp mobile/setup-local-ai.sh "$GITHUB_WORKSPACE/asjid-download/"
+
           cp README.md "$GITHUB_WORKSPACE/asjid-download/AI-SETUP-README.md"
 
           cd "$GITHUB_WORKSPACE/asjid-download"
-          sha256sum ASJID-AI-Ultra-v1.0.0-rc1.apk > APK-SHA256.txt
+
+          sha256sum ASJID-AI-Ultra.apk > APK-SHA256.txt
 
       - name: Upload installable APK
         uses: actions/upload-artifact@v4
         with:
           name: ASJID-AI-Ultra-APK
           path: asjid-download/
-          if-no-files-found: error
           retention-days: 14
+          if-no-files-found: error
