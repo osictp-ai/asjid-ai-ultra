@@ -1,0 +1,92 @@
+name: Build ASJID AI Ultra APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ASJID-AI-Ultra-Source.zip'
+      - '.github/workflows/build-apk.yml'
+      - 'app/**'
+      - 'tests/**'
+      - '*.gradle'
+      - 'gradle.properties'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: asjid-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout private project
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Prepare project source
+        id: project
+        shell: bash
+        run: |
+          if [[ -f ASJID-AI-Ultra-Source.zip ]]; then
+            mkdir -p "$RUNNER_TEMP/asjid-source"
+            unzip -q ASJID-AI-Ultra-Source.zip -d "$RUNNER_TEMP/asjid-source"
+            project="$RUNNER_TEMP/asjid-source/ASJID-AI-Ultra"
+          elif [[ -f settings.gradle && -d app ]]; then
+            project="$GITHUB_WORKSPACE"
+          else
+            echo "Upload ASJID-AI-Ultra-Source.zip or the extracted project files."
+            exit 1
+          fi
+          test -f "$project/settings.gradle"
+          test -f "$project/app/build.gradle"
+          echo "directory=$project" >> "$GITHUB_OUTPUT"
+
+      - name: Run Java core tests
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: bash tests/run-core-tests.sh
+
+      - name: Build debug APK
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Verify APK and prepare download
+        working-directory: ${{ steps.project.outputs.directory }}
+        shell: bash
+        run: |
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$apk"
+          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          mkdir -p "$GITHUB_WORKSPACE/asjid-download"
+          cp "$apk" "$GITHUB_WORKSPACE/asjid-download/ASJID-AI-Ultra-v1.0.0-rc1.apk"
+          cp mobile/setup-local-ai.sh "$GITHUB_WORKSPACE/asjid-download/"
+          cp README.md "$GITHUB_WORKSPACE/asjid-download/AI-SETUP-README.md"
+          cp tests/DEVICE-CHECKLIST.md "$GITHUB_WORKSPACE/asjid-download/DEVICE-CHECKLIST.md"
+          cd "$GITHUB_WORKSPACE/asjid-download"
+          sha256sum ASJID-AI-Ultra-v1.0.0-rc1.apk > APK-SHA256.txt
+
+      - name: Upload installable APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ASJID-AI-Ultra-APK
+          path: asjid-download/
+          if-no-files-found: error
+          retention-days: 14
